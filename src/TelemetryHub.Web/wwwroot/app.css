@@ -91,12 +91,12 @@ code { background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 4px;
 
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .form-sub { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.06); }
-.field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--muted); }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--muted); min-width: 0; }
 .field-wide { grid-column: span 2; }
 .field-full { grid-column: 1 / -1; }
 .checkbox-field { flex-direction: row; align-items: center; gap: 8px; padding-top: 20px; color: var(--text); }
-.inline-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.inline-triple { display: grid; grid-template-columns: 64px 1fr 1fr; gap: 6px; }
+.inline-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.inline-triple { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
 
 input[type="text"], input[type="number"], input[type="password"], select, textarea {
   background: var(--input-bg);
@@ -106,6 +106,8 @@ input[type="text"], input[type="number"], input[type="password"], select, textar
   padding: 7px 10px;
   font-size: 0.86rem;
   font-family: inherit;
+  width: 100%;
+  min-width: 0;
 }
 textarea { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.82rem; }
 .form-error { color: var(--crit); font-size: 0.84rem; margin: 10px 0 0; }
