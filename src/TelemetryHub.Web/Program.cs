@@ -1,22 +1,33 @@
 using Microsoft.EntityFrameworkCore;
 using TelemetryHub.Core.Models;
 using TelemetryHub.Core.Services;
+using TelemetryHub.Infrastructure.Connectors;
 using TelemetryHub.Infrastructure.Data;
 using TelemetryHub.Infrastructure.Services;
 using TelemetryHub.Web.Components;
 
 var builder = WebApplication.CreateBuilder(args);
 
-var connectionString = builder.Configuration.GetConnectionString("TelemetryDb")
-    ?? "Data Source=telemetry_hub.db";
+builder.Services.AddDbContext<TelemetryDbContext>((sp, options) =>
+{
+    var cfg = sp.GetRequiredService<IConfiguration>();
+    var connectionString = cfg.GetConnectionString("TelemetryDb") ?? "Data Source=telemetry_hub.db";
+    options.UseSqlite(connectionString);
+});
 
-builder.Services.AddDbContext<TelemetryDbContext>(options =>
-    options.UseSqlite(connectionString));
-
+builder.Services.AddHttpClient();
 builder.Services.AddSingleton<AnomalyDetectionEngine>();
 builder.Services.AddScoped<TelemetryService>();
 builder.Services.Configure<SimulatorOptions>(builder.Configuration.GetSection("Simulator"));
+builder.Services.AddSingleton<SimulatorState>();
 builder.Services.AddHostedService<SimulatedDeviceWorker>();
+
+builder.Services.AddSingleton<ITelemetryConnector, OpcUaTelemetryConnector>();
+builder.Services.AddSingleton<ITelemetryConnector, RestTelemetryConnector>();
+builder.Services.AddSingleton<ITelemetryConnector, Snap7TelemetryConnector>();
+builder.Services.AddSingleton<ITelemetryConnector, SerialTelemetryConnector>();
+builder.Services.AddSingleton<ConnectionManagerService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ConnectionManagerService>());
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
@@ -36,6 +47,7 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.UseAntiforgery();
+app.UseStaticFiles();
 app.MapStaticAssets();
 
 // REST API Endpoints
@@ -43,6 +55,7 @@ app.MapGet("/health", () => Results.Ok(new
 {
     status = "healthy",
     service = "industrial-telemetry-hub",
+    protocols = new[] { "OPC UA", "REST", "Snap7", "Serial", "MQTT" },
     utc = DateTimeOffset.UtcNow
 }));
 
@@ -104,6 +117,54 @@ app.MapPost("/api/alerts/{id:long}/acknowledge", async (long id, TelemetryServic
 {
     var alert = await service.AcknowledgeAlertAsync(id, ct);
     return alert is null ? Results.NotFound(new { error = $"Alert {id} not found." }) : Results.Ok(alert);
+});
+
+// Protocol Connections API
+app.MapGet("/api/connections", async (ConnectionManagerService manager, CancellationToken ct) =>
+    Results.Ok(await manager.GetAllAsync(ct)));
+
+app.MapGet("/api/connections/serial-ports", () =>
+    Results.Ok(SerialTelemetryConnector.GetAvailablePorts()));
+
+app.MapPost("/api/connections", async (ConnectionCreateRequest request, ConnectionManagerService manager, CancellationToken ct) =>
+{
+    try
+    {
+        var created = await manager.CreateAsync(request, ct);
+        return Results.Created($"/api/connections/{created.Id}", created);
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+app.MapPost("/api/connections/{id:int}/start", async (int id, ConnectionManagerService manager, CancellationToken ct) =>
+{
+    var status = await manager.StartConnectionAsync(id, ct);
+    return status is null ? Results.NotFound(new { error = $"Connection {id} not found." }) : Results.Ok(status);
+});
+
+app.MapPost("/api/connections/{id:int}/stop", async (int id, ConnectionManagerService manager, CancellationToken ct) =>
+{
+    var status = await manager.StopConnectionAsync(id, ct);
+    return status is null ? Results.NotFound(new { error = $"Connection {id} not found." }) : Results.Ok(status);
+});
+
+app.MapDelete("/api/connections/{id:int}", async (int id, ConnectionManagerService manager, CancellationToken ct) =>
+{
+    var deleted = await manager.DeleteConnectionAsync(id, ct);
+    return deleted ? Results.NoContent() : Results.NotFound(new { error = $"Connection {id} not found." });
+});
+
+// Simulator Control API
+app.MapGet("/api/simulator", (SimulatorState state) =>
+    Results.Ok(new { enabled = state.Enabled }));
+
+app.MapPost("/api/simulator/toggle", (SimulatorState state) =>
+{
+    state.Enabled = !state.Enabled;
+    return Results.Ok(new { enabled = state.Enabled });
 });
 
 app.MapRazorComponents<App>()

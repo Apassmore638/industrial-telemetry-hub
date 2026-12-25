@@ -11,54 +11,124 @@ public sealed class TelemetryService(TelemetryDbContext db, AnomalyDetectionEngi
     {
         await db.Database.EnsureCreatedAsync(ct);
 
-        if (await db.Devices.AnyAsync(ct))
+        if (db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite")
         {
-            return;
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS "Connections" (
+                    "Id" INTEGER NOT NULL CONSTRAINT "PK_Connections" PRIMARY KEY AUTOINCREMENT,
+                    "Name" TEXT NOT NULL,
+                    "Protocol" TEXT NOT NULL,
+                    "DeviceId" TEXT NOT NULL,
+                    "Plant" TEXT NOT NULL,
+                    "Cell" TEXT NOT NULL,
+                    "PollIntervalMs" INTEGER NOT NULL,
+                    "AutoStart" INTEGER NOT NULL,
+                    "ConfigJson" TEXT NOT NULL,
+                    "CreatedUtc" INTEGER NOT NULL
+                );
+                """, ct);
         }
 
-        var devices = new List<Device>
+        if (!await db.Devices.AnyAsync(ct))
         {
-            new()
+            var devices = new List<Device>
             {
-                Id = "cold-spray-cell-01",
-                Name = "Cold Spray Cell 01",
-                Plant = "worcester-alpha",
-                Cell = "cell-a",
-                Protocol = "MQTT",
-                IsOnline = true
-            },
-            new()
-            {
-                Id = "robot-arm-02",
-                Name = "6-Axis Robot Arm 02",
-                Plant = "worcester-alpha",
-                Cell = "cell-b",
-                Protocol = "OPC UA",
-                IsOnline = true
-            },
-            new()
-            {
-                Id = "thermal-chamber-03",
-                Name = "Thermal Cure Chamber 03",
-                Plant = "worcester-alpha",
-                Cell = "cell-c",
-                Protocol = "Modbus",
-                IsOnline = true
-            }
-        };
+                new()
+                {
+                    Id = "cold-spray-cell-01",
+                    Name = "Cold Spray Cell 01",
+                    Plant = "worcester-alpha",
+                    Cell = "cell-a",
+                    Protocol = "MQTT",
+                    IsOnline = true
+                },
+                new()
+                {
+                    Id = "robot-arm-02",
+                    Name = "6-Axis Robot Arm 02",
+                    Plant = "worcester-alpha",
+                    Cell = "cell-b",
+                    Protocol = "OPC UA",
+                    IsOnline = true
+                },
+                new()
+                {
+                    Id = "thermal-chamber-03",
+                    Name = "Thermal Cure Chamber 03",
+                    Plant = "worcester-alpha",
+                    Cell = "cell-c",
+                    Protocol = "Snap7",
+                    IsOnline = true
+                }
+            };
 
-        var rules = new List<AlertRule>
+            var rules = new List<AlertRule>
+            {
+                new() { DeviceId = "cold-spray-cell-01", Metric = "gas_pressure_psi", MinValue = 400, MaxValue = 750, MaxRatePerSecond = 80, ZScoreThreshold = 3.2, CooldownSeconds = 15, Severity = AlertSeverity.Critical },
+                new() { DeviceId = "cold-spray-cell-01", Metric = "gas_temp_c", MinValue = 150, MaxValue = 620, ZScoreThreshold = 3.0, CooldownSeconds = 15, Severity = AlertSeverity.Warning },
+                new() { DeviceId = "robot-arm-02", Metric = "servo_torque_nm", MinValue = 0, MaxValue = 85, MaxRatePerSecond = 30, ZScoreThreshold = 3.0, CooldownSeconds = 15, Severity = AlertSeverity.Critical },
+                new() { DeviceId = "robot-arm-02", Metric = "vibration_mm_s", MinValue = 0, MaxValue = 4.5, ZScoreThreshold = 3.0, CooldownSeconds = 15, Severity = AlertSeverity.Warning },
+                new() { DeviceId = "thermal-chamber-03", Metric = "chamber_temp_c", MinValue = 18, MaxValue = 215, ZScoreThreshold = 3.0, CooldownSeconds = 15, Severity = AlertSeverity.Critical }
+            };
+
+            db.Devices.AddRange(devices);
+            db.AlertRules.AddRange(rules);
+            await db.SaveChangesAsync(ct);
+        }
+
+        if (!await db.Connections.AnyAsync(ct))
         {
-            new() { DeviceId = "cold-spray-cell-01", Metric = "gas_pressure_psi", MinValue = 400, MaxValue = 750, MaxRatePerSecond = 80, ZScoreThreshold = 3.2, CooldownSeconds = 15, Severity = AlertSeverity.Critical },
-            new() { DeviceId = "cold-spray-cell-01", Metric = "gas_temp_c", MinValue = 150, MaxValue = 620, ZScoreThreshold = 3.0, CooldownSeconds = 15, Severity = AlertSeverity.Warning },
-            new() { DeviceId = "robot-arm-02", Metric = "servo_torque_nm", MinValue = 0, MaxValue = 85, MaxRatePerSecond = 30, ZScoreThreshold = 3.0, CooldownSeconds = 15, Severity = AlertSeverity.Critical },
-            new() { DeviceId = "robot-arm-02", Metric = "vibration_mm_s", MinValue = 0, MaxValue = 4.5, ZScoreThreshold = 3.0, CooldownSeconds = 15, Severity = AlertSeverity.Warning },
-            new() { DeviceId = "thermal-chamber-03", Metric = "chamber_temp_c", MinValue = 18, MaxValue = 215, ZScoreThreshold = 3.0, CooldownSeconds = 15, Severity = AlertSeverity.Critical }
-        };
+            var templates = new List<TelemetryConnection>
+            {
+                new()
+                {
+                    Name = "Local Hub Stats (REST Demo)",
+                    Protocol = ConnectionProtocol.Rest,
+                    DeviceId = "hub-monitor-01",
+                    Plant = "worcester-alpha",
+                    Cell = "system",
+                    PollIntervalMs = 3000,
+                    AutoStart = false,
+                    ConfigJson = """{"url":"http://localhost:5080/api/stats","method":"GET","fields":[{"jsonPath":"totalReadings","metric":"hub_total_readings","unit":""},{"jsonPath":"activeAlerts","metric":"hub_active_alerts","unit":""}]}"""
+                },
+                new()
+                {
+                    Name = "Robot Cell OPC UA",
+                    Protocol = ConnectionProtocol.OpcUa,
+                    DeviceId = "robot-arm-02",
+                    Plant = "worcester-alpha",
+                    Cell = "cell-b",
+                    PollIntervalMs = 2000,
+                    AutoStart = false,
+                    ConfigJson = """{"endpointUrl":"opc.tcp://localhost:4840","useSecurity":false,"nodes":[{"nodeId":"ns=2;s=Robot.ServoTorque","metric":"servo_torque_nm","unit":"Nm"},{"nodeId":"ns=2;s=Robot.Vibration","metric":"vibration_mm_s","unit":"mm/s"}]}"""
+                },
+                new()
+                {
+                    Name = "Siemens S7-1200 Line PLC",
+                    Protocol = ConnectionProtocol.Snap7,
+                    DeviceId = "plc-s7-line-01",
+                    Plant = "worcester-alpha",
+                    Cell = "cell-c",
+                    PollIntervalMs = 2000,
+                    AutoStart = false,
+                    ConfigJson = """{"host":"192.168.0.10","port":102,"cpuType":"S71200","rack":0,"slot":1,"tags":[{"address":"DB1.DBD0","metric":"line_pressure_psi","unit":"psi","scale":1.0},{"address":"DB1.DBW4","metric":"conveyor_rpm","unit":"rpm","scale":1.0}]}"""
+                },
+                new()
+                {
+                    Name = "Benchtop Sensor Serial",
+                    Protocol = ConnectionProtocol.Serial,
+                    DeviceId = "serial-bench-01",
+                    Plant = "worcester-alpha",
+                    Cell = "lab-1",
+                    PollIntervalMs = 1000,
+                    AutoStart = false,
+                    ConfigJson = """{"portName":"COM3","baudRate":115200,"dataBits":8,"parity":"None","stopBits":"One","newLine":"\n","format":"Auto"}"""
+                }
+            };
 
-        db.Devices.AddRange(devices);
-        db.AlertRules.AddRange(rules);
-        await db.SaveChangesAsync(ct);
+            db.Connections.AddRange(templates);
+            await db.SaveChangesAsync(ct);
+        }
     }
 
     public async Task<(TelemetryReading Reading, IReadOnlyList<AlertEvent> Alerts)> IngestAsync(
@@ -93,6 +163,8 @@ public sealed class TelemetryService(TelemetryDbContext db, AnomalyDetectionEngi
 
         var timestamp = request.TimestampUtc ?? DateTimeOffset.UtcNow;
 
+        var resolvedProtocol = request.Protocol ?? (string.IsNullOrWhiteSpace(request.Topic) ? "REST" : "MQTT");
+
         var device = await db.Devices.FindAsync([deviceId], ct);
         if (device is null)
         {
@@ -102,7 +174,7 @@ public sealed class TelemetryService(TelemetryDbContext db, AnomalyDetectionEngi
                 Name = deviceId,
                 Plant = plant,
                 Cell = cell,
-                Protocol = string.IsNullOrWhiteSpace(request.Topic) ? "REST" : "MQTT",
+                Protocol = resolvedProtocol,
                 IsOnline = true,
                 LastSeenUtc = timestamp
             };
@@ -112,6 +184,10 @@ public sealed class TelemetryService(TelemetryDbContext db, AnomalyDetectionEngi
         {
             device.IsOnline = true;
             device.LastSeenUtc = timestamp;
+            if (!string.IsNullOrWhiteSpace(request.Protocol))
+            {
+                device.Protocol = request.Protocol;
+            }
         }
 
         var history = await db.Readings

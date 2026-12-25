@@ -10,6 +10,7 @@ public sealed class TelemetryDbContext(DbContextOptions<TelemetryDbContext> opti
     public DbSet<TelemetryReading> Readings => Set<TelemetryReading>();
     public DbSet<AlertRule> AlertRules => Set<AlertRule>();
     public DbSet<AlertEvent> Alerts => Set<AlertEvent>();
+    public DbSet<TelemetryConnection> Connections => Set<TelemetryConnection>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -51,6 +52,17 @@ public sealed class TelemetryDbContext(DbContextOptions<TelemetryDbContext> opti
                 .WithMany(d => d.Alerts)
                 .HasForeignKey(a => a.DeviceId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TelemetryConnection>(entity =>
+        {
+            entity.HasKey(c => c.Id);
+            entity.Property(c => c.Name).HasMaxLength(128).IsRequired();
+            entity.Property(c => c.DeviceId).HasMaxLength(64).IsRequired();
+            entity.Property(c => c.Plant).HasMaxLength(64).IsRequired();
+            entity.Property(c => c.Cell).HasMaxLength(64).IsRequired();
+            entity.Property(c => c.Protocol).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(c => c.ConfigJson).IsRequired();
         });
 
         // SQLite cannot ORDER BY DateTimeOffset natively; store UTC ticks as integer binary.

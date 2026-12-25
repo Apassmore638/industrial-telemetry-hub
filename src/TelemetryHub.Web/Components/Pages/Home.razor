@@ -1,14 +1,24 @@
 @page "/"
+@using System.Text.Json
+@using TelemetryHub.Core.Services
+@using TelemetryHub.Infrastructure.Connectors
 @implements IDisposable
 @inject TelemetryService Telemetry
+@inject ConnectionManagerService ConnectionManager
+@inject SimulatorState SimulatorState
 
 <div class="shell">
     <header class="topbar">
         <div>
             <h1>Industrial Telemetry Hub</h1>
-            <p class="subtitle">Real-time C# / .NET 9 ingestion · MQTT / OPC UA / Modbus · Anomaly Detection Engine</p>
+            <p class="subtitle">Real-time C# / .NET 9 ingestion · OPC UA · REST · Snap7 (S7 PLC) · Serial · MQTT · Anomaly Detection Engine</p>
         </div>
-        <button class="btn" @onclick="RefreshAsync">Refresh</button>
+        <div class="topbar-actions">
+            <button class="btn @(SimulatorState.Enabled ? "btn-sim-on" : "btn-ghost")" @onclick="ToggleSimulator">
+                Simulator: @(SimulatorState.Enabled ? "On" : "Off")
+            </button>
+            <button class="btn" @onclick="RefreshAsync">Refresh</button>
+        </div>
     </header>
 
     @if (_stats is not null)
@@ -20,6 +30,226 @@
             <div class="stat-card"><span class="stat-label">Critical Alerts</span><span class="stat-val @(_stats.CriticalAlerts > 0 ? "crit" : "")">@_stats.CriticalAlerts</span></div>
         </section>
     }
+
+    <div class="section-head">
+        <h2>Protocol Connections</h2>
+        <button class="btn-sm" @onclick="ToggleAddForm">@(_showAddForm ? "Cancel" : "+ Add Connection")</button>
+    </div>
+
+    @if (_showAddForm)
+    {
+        <section class="conn-form-panel">
+            <div class="form-grid">
+                <label class="field">
+                    <span>Protocol</span>
+                    <select @bind="_newProtocol" @bind:after="OnProtocolChanged">
+                        <option value="@ConnectionProtocol.OpcUa">OPC UA (opc.tcp://)</option>
+                        <option value="@ConnectionProtocol.Rest">REST Poller (HTTP JSON)</option>
+                        <option value="@ConnectionProtocol.Snap7">Snap7 (Siemens S7 PLC)</option>
+                        <option value="@ConnectionProtocol.Serial">Serial (COM / USB-UART)</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span>Connection Name</span>
+                    <input type="text" @bind="_newName" placeholder="e.g. Line 1 PLC" />
+                </label>
+                <label class="field">
+                    <span>Device ID</span>
+                    <input type="text" @bind="_newDeviceId" placeholder="e.g. plc-s7-line-01" />
+                </label>
+                <label class="field">
+                    <span>Plant / Cell</span>
+                    <div class="inline-pair">
+                        <input type="text" @bind="_newPlant" placeholder="plant-1" />
+                        <input type="text" @bind="_newCell" placeholder="cell-a" />
+                    </div>
+                </label>
+                <label class="field">
+                    <span>Poll Interval (ms)</span>
+                    <input type="number" @bind="_newPollMs" min="250" step="250" />
+                </label>
+                <label class="field checkbox-field">
+                    <input type="checkbox" @bind="_newAutoStart" />
+                    <span>Auto-start on boot</span>
+                </label>
+            </div>
+
+            @if (_newProtocol == ConnectionProtocol.OpcUa)
+            {
+                <div class="form-grid form-sub">
+                    <label class="field field-wide">
+                        <span>Endpoint URL</span>
+                        <input type="text" @bind="_opcEndpoint" placeholder="opc.tcp://localhost:4840" />
+                    </label>
+                    <label class="field">
+                        <span>Username (optional)</span>
+                        <input type="text" @bind="_opcUser" placeholder="anonymous" />
+                    </label>
+                    <label class="field">
+                        <span>Password (optional)</span>
+                        <input type="password" @bind="_opcPass" />
+                    </label>
+                    <label class="field field-full">
+                        <span>Node Mappings (one per line: <code>nodeId,metric,unit</code>)</span>
+                        <textarea rows="3" @bind="_opcNodesText"></textarea>
+                    </label>
+                </div>
+            }
+            else if (_newProtocol == ConnectionProtocol.Rest)
+            {
+                <div class="form-grid form-sub">
+                    <label class="field field-wide">
+                        <span>Endpoint URL</span>
+                        <input type="text" @bind="_restUrl" placeholder="http://localhost:5080/api/stats" />
+                    </label>
+                    <label class="field">
+                        <span>Method</span>
+                        <select @bind="_restMethod">
+                            <option value="GET">GET</option>
+                            <option value="POST">POST</option>
+                        </select>
+                    </label>
+                    <label class="field field-full">
+                        <span>JSONPath Field Mappings (one per line: <code>jsonPath,metric,unit</code>)</span>
+                        <textarea rows="3" @bind="_restFieldsText"></textarea>
+                    </label>
+                </div>
+            }
+            else if (_newProtocol == ConnectionProtocol.Snap7)
+            {
+                <div class="form-grid form-sub">
+                    <label class="field">
+                        <span>PLC Host / IP</span>
+                        <input type="text" @bind="_s7Host" placeholder="192.168.0.10" />
+                    </label>
+                    <label class="field">
+                        <span>Port</span>
+                        <input type="number" @bind="_s7Port" />
+                    </label>
+                    <label class="field">
+                        <span>CPU Type</span>
+                        <select @bind="_s7Cpu">
+                            @foreach (var cpu in Snap7AddressValidator.SupportedCpuTypes)
+                            {
+                                <option value="@cpu">@cpu</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="field">
+                        <span>Rack / Slot</span>
+                        <div class="inline-pair">
+                            <input type="number" @bind="_s7Rack" min="0" />
+                            <input type="number" @bind="_s7Slot" min="0" />
+                        </div>
+                    </label>
+                    <label class="field field-full">
+                        <span>S7 Tag Mappings (one per line: <code>address,metric,unit,scale</code>)</span>
+                        <textarea rows="3" @bind="_s7TagsText"></textarea>
+                    </label>
+                </div>
+            }
+            else if (_newProtocol == ConnectionProtocol.Serial)
+            {
+                <div class="form-grid form-sub">
+                    <label class="field">
+                        <span>Serial Port @(_serialPorts.Length > 0 ? $"({_serialPorts.Length} detected)" : "(none detected)")</span>
+                        <input type="text" @bind="_serialPort" list="serial-port-list" placeholder="COM3 or /dev/ttyUSB0" />
+                        <datalist id="serial-port-list">
+                            @foreach (var p in _serialPorts)
+                            {
+                                <option value="@p"></option>
+                            }
+                        </datalist>
+                    </label>
+                    <label class="field">
+                        <span>Baud Rate</span>
+                        <input type="number" @bind="_serialBaud" />
+                    </label>
+                    <label class="field">
+                        <span>Data Bits / Parity / Stop Bits</span>
+                        <div class="inline-triple">
+                            <input type="number" @bind="_serialDataBits" min="5" max="8" />
+                            <select @bind="_serialParity">
+                                <option value="None">None</option>
+                                <option value="Odd">Odd</option>
+                                <option value="Even">Even</option>
+                            </select>
+                            <select @bind="_serialStopBits">
+                                <option value="One">One</option>
+                                <option value="Two">Two</option>
+                            </select>
+                        </div>
+                    </label>
+                    <label class="field">
+                        <span>Frame Format</span>
+                        <select @bind="_serialFormat">
+                            <option value="Auto">Auto (JSON / KV / CSV)</option>
+                            <option value="Json">JSON Line</option>
+                            <option value="KeyValue">Key=Value</option>
+                            <option value="Csv">CSV</option>
+                        </select>
+                    </label>
+                    @if (_serialFormat == "Csv")
+                    {
+                        <label class="field field-full">
+                            <span>CSV Columns (one per line: <code>metric,unit</code>)</span>
+                            <textarea rows="2" @bind="_serialCsvText"></textarea>
+                        </label>
+                    }
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(_formError))
+            {
+                <p class="form-error">@_formError</p>
+            }
+
+            <div class="form-actions">
+                <button class="btn" @onclick="CreateConnectionAsync">Save Connection</button>
+            </div>
+        </section>
+    }
+
+    <section class="connections-panel">
+        @if (_connections.Count == 0)
+        {
+            <p class="meta">No protocol connections configured yet. Click "+ Add Connection" to connect OPC UA, REST, Snap7, or Serial sources.</p>
+        }
+        else
+        {
+            @foreach (var conn in _connections)
+            {
+                var isRunning = conn.State is ConnectionState.Connecting or ConnectionState.Connected or ConnectionState.Faulted;
+                <div class="conn-row">
+                    <div class="conn-info">
+                        <div class="conn-title-line">
+                            <strong>@conn.Name</strong>
+                            <span class="proto-pill">@conn.Protocol.ToDisplayName()</span>
+                            <span class="badge @GetConnBadgeClass(conn.State)">@conn.State</span>
+                        </div>
+                        <div class="meta">
+                            Target: <code>@conn.DeviceId</code> (@conn.Plant / @conn.Cell) · @GetEndpointSummary(conn) · Samples: <strong>@conn.SamplesIngested</strong>
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(conn.LastError))
+                        {
+                            <div class="conn-err">@conn.LastError</div>
+                        }
+                    </div>
+                    <div class="conn-actions">
+                        @if (isRunning)
+                        {
+                            <button class="btn-sm btn-ghost" @onclick="() => StopConnectionAsync(conn.Id)">Stop</button>
+                        }
+                        else
+                        {
+                            <button class="btn-sm" @onclick="() => StartConnectionAsync(conn.Id)">Start</button>
+                        }
+                        <button class="btn-sm btn-danger" @onclick="() => DeleteConnectionAsync(conn.Id)">Delete</button>
+                    </div>
+                </div>
+            }
+        }
+    </section>
 
     <h2>Connected Industrial Cells</h2>
     <section class="devices-grid">
@@ -80,16 +310,64 @@
 </div>
 
 @code {
+    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
+
     private HubStatsDto? _stats;
     private IReadOnlyList<DeviceStatusDto> _devices = [];
     private IReadOnlyList<AlertEvent> _alerts = [];
+    private IReadOnlyList<ConnectionRuntimeStatusDto> _connections = [];
+    private string[] _serialPorts = [];
     private PeriodicTimer? _timer;
     private CancellationTokenSource _cts = new();
 
+    // Add connection form state
+    private bool _showAddForm;
+    private string? _formError;
+    private ConnectionProtocol _newProtocol = ConnectionProtocol.OpcUa;
+    private string _newName = string.Empty;
+    private string _newDeviceId = string.Empty;
+    private string _newPlant = "worcester-alpha";
+    private string _newCell = "cell-a";
+    private int _newPollMs = 2000;
+    private bool _newAutoStart;
+
+    // OPC UA fields
+    private string _opcEndpoint = "opc.tcp://localhost:4840";
+    private string _opcUser = string.Empty;
+    private string _opcPass = string.Empty;
+    private string _opcNodesText = "ns=2;s=Robot.ServoTorque,servo_torque_nm,Nm";
+
+    // REST fields
+    private string _restUrl = "http://localhost:5080/api/stats";
+    private string _restMethod = "GET";
+    private string _restFieldsText = "totalReadings,hub_total_readings,\nactiveAlerts,hub_active_alerts,";
+
+    // Snap7 fields
+    private string _s7Host = "192.168.0.10";
+    private int _s7Port = 102;
+    private string _s7Cpu = "S71200";
+    private short _s7Rack = 0;
+    private short _s7Slot = 1;
+    private string _s7TagsText = "DB1.DBD0,line_pressure_psi,psi,1.0\nDB1.DBW4,conveyor_rpm,rpm,1.0";
+
+    // Serial fields
+    private string _serialPort = "COM3";
+    private int _serialBaud = 115200;
+    private int _serialDataBits = 8;
+    private string _serialParity = "None";
+    private string _serialStopBits = "One";
+    private string _serialFormat = "Auto";
+    private string _serialCsvText = "temp_c,°C\npressure_psi,psi";
+
     protected override async Task OnInitializedAsync()
     {
+        _serialPorts = SerialTelemetryConnector.GetAvailablePorts();
+        if (_serialPorts.Length > 0)
+        {
+            _serialPort = _serialPorts[0];
+        }
         await RefreshAsync();
-        _timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
         _ = PollAsync();
     }
 
@@ -111,12 +389,165 @@
         _stats = await Telemetry.GetStatsAsync(_cts.Token);
         _devices = await Telemetry.GetDeviceStatusesAsync(_cts.Token);
         _alerts = await Telemetry.GetAlertsAsync(activeOnly: true, limit: 25, _cts.Token);
+        _connections = await ConnectionManager.GetAllAsync(_cts.Token);
+    }
+
+    private async Task ToggleSimulator()
+    {
+        SimulatorState.Enabled = !SimulatorState.Enabled;
+        await RefreshAsync();
+    }
+
+    private void ToggleAddForm()
+    {
+        _showAddForm = !_showAddForm;
+        _formError = null;
+        if (_showAddForm)
+        {
+            _serialPorts = SerialTelemetryConnector.GetAvailablePorts();
+        }
+    }
+
+    private void OnProtocolChanged() => _formError = null;
+
+    private async Task CreateConnectionAsync()
+    {
+        _formError = null;
+        try
+        {
+            var configJson = BuildConfigJson();
+            var req = new ConnectionCreateRequest(
+                Name: _newName,
+                Protocol: _newProtocol,
+                DeviceId: _newDeviceId,
+                Plant: _newPlant,
+                Cell: _newCell,
+                PollIntervalMs: _newPollMs,
+                AutoStart: _newAutoStart,
+                ConfigJson: configJson);
+
+            await ConnectionManager.CreateAsync(req, _cts.Token);
+            _showAddForm = false;
+            _newName = string.Empty;
+            _newDeviceId = string.Empty;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _formError = ex.Message;
+        }
+    }
+
+    private string BuildConfigJson()
+    {
+        return _newProtocol switch
+        {
+            ConnectionProtocol.OpcUa => JsonSerializer.Serialize(new OpcUaConnectionConfig(
+                EndpointUrl: _opcEndpoint.Trim(),
+                UseSecurity: false,
+                Username: string.IsNullOrWhiteSpace(_opcUser) ? null : _opcUser.Trim(),
+                Password: string.IsNullOrWhiteSpace(_opcPass) ? null : _opcPass,
+                Nodes: ParseLines(_opcNodesText).Select(p => new OpcUaNodeMapping(
+                    p.ElementAtOrDefault(0) ?? string.Empty,
+                    p.ElementAtOrDefault(1) ?? string.Empty,
+                    p.ElementAtOrDefault(2) ?? string.Empty)).ToList())),
+
+            ConnectionProtocol.Rest => JsonSerializer.Serialize(new RestConnectionConfig(
+                Url: _restUrl.Trim(),
+                Method: _restMethod,
+                Fields: ParseLines(_restFieldsText).Select(p => new RestFieldMapping(
+                    p.ElementAtOrDefault(0) ?? string.Empty,
+                    p.ElementAtOrDefault(1) ?? string.Empty,
+                    p.ElementAtOrDefault(2) ?? string.Empty)).ToList())),
+
+            ConnectionProtocol.Snap7 => JsonSerializer.Serialize(new Snap7ConnectionConfig(
+                Host: _s7Host.Trim(),
+                Port: _s7Port,
+                CpuType: _s7Cpu,
+                Rack: _s7Rack,
+                Slot: _s7Slot,
+                Tags: ParseLines(_s7TagsText).Select(p => new Snap7TagMapping(
+                    p.ElementAtOrDefault(0) ?? string.Empty,
+                    p.ElementAtOrDefault(1) ?? string.Empty,
+                    p.ElementAtOrDefault(2) ?? string.Empty,
+                    double.TryParse(p.ElementAtOrDefault(3), out var sc) ? sc : 1.0)).ToList())),
+
+            ConnectionProtocol.Serial => JsonSerializer.Serialize(new SerialConnectionConfig(
+                PortName: _serialPort.Trim(),
+                BaudRate: _serialBaud,
+                DataBits: _serialDataBits,
+                Parity: _serialParity,
+                StopBits: _serialStopBits,
+                Format: _serialFormat,
+                CsvColumns: _serialFormat == "Csv"
+                    ? ParseLines(_serialCsvText).Select(p => new SerialColumnMapping(
+                        p.ElementAtOrDefault(0) ?? string.Empty,
+                        p.ElementAtOrDefault(1) ?? string.Empty)).ToList()
+                    : null)),
+
+            _ => "{}"
+        };
+    }
+
+    private static List<string[]> ParseLines(string text) =>
+        (text ?? string.Empty)
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(line => line.Split(',', StringSplitOptions.TrimEntries))
+            .ToList();
+
+    private async Task StartConnectionAsync(int id)
+    {
+        await ConnectionManager.StartConnectionAsync(id, _cts.Token);
+        await RefreshAsync();
+    }
+
+    private async Task StopConnectionAsync(int id)
+    {
+        await ConnectionManager.StopConnectionAsync(id, _cts.Token);
+        await RefreshAsync();
+    }
+
+    private async Task DeleteConnectionAsync(int id)
+    {
+        await ConnectionManager.DeleteConnectionAsync(id, _cts.Token);
+        await RefreshAsync();
     }
 
     private async Task AcknowledgeAsync(long id)
     {
         await Telemetry.AcknowledgeAlertAsync(id, _cts.Token);
         await RefreshAsync();
+    }
+
+    private static string GetConnBadgeClass(ConnectionState state) => state switch
+    {
+        ConnectionState.Connected => "badge-ok",
+        ConnectionState.Connecting => "badge-warn",
+        ConnectionState.Faulted => "badge-crit",
+        _ => "badge-muted"
+    };
+
+    private static string GetEndpointSummary(ConnectionRuntimeStatusDto c)
+    {
+        try
+        {
+            return c.Protocol switch
+            {
+                ConnectionProtocol.OpcUa => JsonSerializer.Deserialize<OpcUaConnectionConfig>(c.ConfigJson, JsonOpts)?.EndpointUrl ?? "opc.tcp",
+                ConnectionProtocol.Rest => JsonSerializer.Deserialize<RestConnectionConfig>(c.ConfigJson, JsonOpts)?.Url ?? "http",
+                ConnectionProtocol.Snap7 => JsonSerializer.Deserialize<Snap7ConnectionConfig>(c.ConfigJson, JsonOpts) is { } s7
+                    ? $"{s7.Host}:{s7.Port} ({s7.CpuType} R{s7.Rack}/S{s7.Slot})"
+                    : "S7",
+                ConnectionProtocol.Serial => JsonSerializer.Deserialize<SerialConnectionConfig>(c.ConfigJson, JsonOpts) is { } ser
+                    ? $"{ser.PortName} @ {ser.BaudRate} baud"
+                    : "serial",
+                _ => string.Empty
+            };
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
     public void Dispose()

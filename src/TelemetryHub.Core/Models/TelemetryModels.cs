@@ -71,7 +71,8 @@ public sealed record TelemetryIngestRequest(
     double Value,
     string? Unit = null,
     string? Topic = null,
-    DateTimeOffset? TimestampUtc = null);
+    DateTimeOffset? TimestampUtc = null,
+    string? Protocol = null);
 
 public sealed record MetricSummary(
     string Metric,
