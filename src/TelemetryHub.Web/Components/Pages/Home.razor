@@ -1,0 +1,128 @@
+@page "/"
+@implements IDisposable
+@inject TelemetryService Telemetry
+
+<div class="shell">
+    <header class="topbar">
+        <div>
+            <h1>Industrial Telemetry Hub</h1>
+            <p class="subtitle">Real-time C# / .NET 9 ingestion · MQTT / OPC UA / Modbus · Anomaly Detection Engine</p>
+        </div>
+        <button class="btn" @onclick="RefreshAsync">Refresh</button>
+    </header>
+
+    @if (_stats is not null)
+    {
+        <section class="stats-grid">
+            <div class="stat-card"><span class="stat-label">Devices Online</span><span class="stat-val">@_stats.OnlineDevices / @_stats.TotalDevices</span></div>
+            <div class="stat-card"><span class="stat-label">Total Readings</span><span class="stat-val">@_stats.TotalReadings</span></div>
+            <div class="stat-card"><span class="stat-label">Active Alerts</span><span class="stat-val @(_stats.ActiveAlerts > 0 ? "warn" : "")">@_stats.ActiveAlerts</span></div>
+            <div class="stat-card"><span class="stat-label">Critical Alerts</span><span class="stat-val @(_stats.CriticalAlerts > 0 ? "crit" : "")">@_stats.CriticalAlerts</span></div>
+        </section>
+    }
+
+    <h2>Connected Industrial Cells</h2>
+    <section class="devices-grid">
+        @foreach (var device in _devices)
+        {
+            <article class="device-card">
+                <div class="device-head">
+                    <div>
+                        <h3>@device.Name</h3>
+                        <span class="meta">@device.Plant / @device.Cell · @device.Protocol</span>
+                    </div>
+                    <span class="badge @(device.ActiveAlertCount > 0 ? "badge-warn" : "badge-ok")">
+                        @(device.ActiveAlertCount > 0 ? $"{device.ActiveAlertCount} Alert(s)" : "Nominal")
+                    </span>
+                </div>
+                <div class="metrics">
+                    @if (device.Metrics.Count == 0)
+                    {
+                        <p class="meta">Waiting for telemetry samples…</p>
+                    }
+                    else
+                    {
+                        @foreach (var m in device.Metrics)
+                        {
+                            <div class="metric-row">
+                                <span class="metric-name">@m.Metric</span>
+                                <span class="metric-val">@m.LatestValue @m.Unit</span>
+                                <span class="metric-range">min @m.MinValue · max @m.MaxValue</span>
+                            </div>
+                        }
+                    }
+                </div>
+            </article>
+        }
+    </section>
+
+    <h2>Active Anomaly Alerts</h2>
+    <section class="alerts-panel">
+        @if (_alerts.Count == 0)
+        {
+            <p class="meta">No active alerts. All monitored cells are operating within configured bounds.</p>
+        }
+        else
+        {
+            @foreach (var alert in _alerts)
+            {
+                <div class="alert-row">
+                    <div>
+                        <span class="badge @(alert.Severity == AlertSeverity.Critical ? "badge-crit" : "badge-warn")">@alert.Severity</span>
+                        <strong>@alert.DeviceId</strong> · <code>@alert.RuleType</code>
+                        <div class="meta">@alert.Message (@alert.TriggeredUtc.ToString("HH:mm:ss 'UTC'"))</div>
+                    </div>
+                    <button class="btn-sm" @onclick="() => AcknowledgeAsync(alert.Id)">Acknowledge</button>
+                </div>
+            }
+        }
+    </section>
+</div>
+
+@code {
+    private HubStatsDto? _stats;
+    private IReadOnlyList<DeviceStatusDto> _devices = [];
+    private IReadOnlyList<AlertEvent> _alerts = [];
+    private PeriodicTimer? _timer;
+    private CancellationTokenSource _cts = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        _ = PollAsync();
+    }
+
+    private async Task PollAsync()
+    {
+        try
+        {
+            while (_timer is not null && await _timer.WaitForNextTickAsync(_cts.Token))
+            {
+                await RefreshAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task RefreshAsync()
+    {
+        _stats = await Telemetry.GetStatsAsync(_cts.Token);
+        _devices = await Telemetry.GetDeviceStatusesAsync(_cts.Token);
+        _alerts = await Telemetry.GetAlertsAsync(activeOnly: true, limit: 25, _cts.Token);
+    }
+
+    private async Task AcknowledgeAsync(long id)
+    {
+        await Telemetry.AcknowledgeAlertAsync(id, _cts.Token);
+        await RefreshAsync();
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _timer?.Dispose();
+        _cts.Dispose();
+    }
+}

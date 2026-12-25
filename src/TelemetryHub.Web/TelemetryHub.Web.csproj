@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>TelemetryHub.Web</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TelemetryHub.Core\TelemetryHub.Core.csproj" />
+    <ProjectReference Include="..\TelemetryHub.Infrastructure\TelemetryHub.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>
